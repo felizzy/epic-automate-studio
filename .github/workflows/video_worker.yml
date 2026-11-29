@@ -78,13 +78,29 @@ jobs:
           USE_AI_GENERATOR: ${{ github.event.inputs.use_ai_generator }}
           IMAGE_STYLE: ${{ github.event.inputs.image_style }}
           KIE_API_KEY: ${{ github.event.inputs.kie_api_key }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python pipeline_executor.py
+
+      - name: Push Video Asset to media-assets Branch
+        if: always()
+        run: |
+          if [ -f final_video.mp4 ]; then
+            git config --global user.name "github-actions[bot]"
+            git config --global user.email "github-actions[bot]@users.noreply.github.com"
+            git fetch origin media-assets:media-assets || git branch media-assets
+            git checkout media-assets
+            mkdir -p outputs/${{ github.event.inputs.job_id }}
+            cp final_video.mp4 outputs/${{ github.event.inputs.job_id }}/final_video.mp4
+            git add outputs/${{ github.event.inputs.job_id }}/final_video.mp4
+            git commit -m "Upload video asset for ${{ github.event.inputs.job_id }} [skip ci]" || true
+            git push origin media-assets || true
+          fi
 
       - name: Upload Video Artifact to GitHub Run
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ${{ github.event.inputs.job_id }}-video
-          path: final_output.mp4
+          path: final_video.mp4
           retention-days: 14
