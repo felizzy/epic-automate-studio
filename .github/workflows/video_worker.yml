@@ -80,3 +80,11 @@ jobs:
           KIE_API_KEY: ${{ github.event.inputs.kie_api_key }}
         run: |
           python pipeline_executor.py
+
+      - name: Upload Video Artifact to GitHub Run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event.inputs.job_id }}-video
+          path: final_output.mp4
+          retention-days: 14
