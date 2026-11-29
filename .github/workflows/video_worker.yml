@@ -47,6 +47,8 @@ jobs:
   render_video:
     name: Generate Video Scene Sequence
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 30
 
     steps:
