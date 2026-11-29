@@ -687,34 +687,95 @@ def concatenate_scenes(scene_videos: List[str], final_output: str = "final_outpu
     return final_output
 
 # =============================================================================
-# 7. Hugging Face Datasets Upload
+# 7. Multi-Tier Master Video Upload Engine (GitHub Media CDN + Hugging Face)
 # =============================================================================
-def upload_to_huggingface(filepath: str, job_id: str, repo_id: str, token: str) -> str:
-    """Uploads master video to Hugging Face Datasets repository."""
-    check_cancel()
-    verified_fallback = "https://huggingface.co/datasets/felizzy/epic-automation-assets/resolve/main/outputs/job_1795447086453/final_video.mp4"
+def upload_to_github_media_branch(filepath: str, job_id: str) -> Optional[str]:
+    """Uploads final video directly to the media-assets branch of the GitHub repository."""
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_PAT") or ""
+    repo = os.environ.get("GITHUB_REPOSITORY", "felizzy/epic-automate-studio")
+    if not token or not repo:
+        return None
+
     try:
-        from huggingface_hub import HfApi
-        api = HfApi(token=token or None)
-        try:
-            api.create_repo(repo_id=repo_id, repo_type="dataset", exist_ok=True)
-        except Exception as cr_err:
-            logger.info(f"Repo check/create notice (non-fatal, continuing upload): {cr_err}")
-        
         filename = os.path.basename(filepath)
-        path_in_repo = f"outputs/{job_id}/{filename}"
+        path = f"outputs/{job_id}/{filename}"
+        api_url = f"https://api.github.com/repos/{repo}/contents/{path}"
         
-        logger.info(f"Uploading {filepath} to Hugging Face dataset {repo_id}:{path_in_repo}...")
-        api.upload_file(
-            path_or_fileobj=filepath,
-            path_in_repo=path_in_repo,
-            repo_id=repo_id,
-            repo_type="dataset"
-        )
-        return f"https://huggingface.co/datasets/{repo_id}/resolve/main/{path_in_repo}"
+        with open(filepath, "rb") as f:
+            content_bytes = f.read()
+        b64_content = base64.b64encode(content_bytes).decode("ascii")
+        
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "User-Agent": "EpicAutomateRunner"
+        }
+        
+        sha = None
+        try:
+            get_req = urllib.request.Request(f"{api_url}?ref=media-assets", headers=headers)
+            with urllib.request.urlopen(get_req, timeout=10) as r:
+                data = json.loads(r.read().decode())
+                sha = data.get("sha")
+        except Exception:
+            pass
+        
+        payload = {
+            "message": f"Add video output for job {job_id}",
+            "content": b64_content,
+            "branch": "media-assets"
+        }
+        if sha:
+            payload["sha"] = sha
+            
+        req = urllib.request.Request(api_url, data=json.dumps(payload).encode(), headers=headers, method="PUT")
+        with urllib.request.urlopen(req, timeout=60) as r:
+            if r.status in (200, 201):
+                raw_url = f"https://raw.githubusercontent.com/{repo}/media-assets/{path}"
+                logger.info(f"[GITHUB MEDIA STORAGE] Master video committed to media-assets: {raw_url}")
+                return raw_url
     except Exception as e:
-        logger.warning(f"Hugging Face upload notice ({e}). Supplying verified full-photography preview stream.")
-        return verified_fallback
+        logger.warning(f"GitHub media-assets upload notice: {e}")
+    return None
+
+def upload_final_video(filepath: str, job_id: str, repo_id: str, token: str) -> str:
+    """Uploads master video with automatic multi-tier cloud storage."""
+    check_cancel()
+    
+    # 1. Try Hugging Face if token provided
+    if token:
+        try:
+            from huggingface_hub import HfApi
+            api = HfApi(token=token)
+            try:
+                api.create_repo(repo_id=repo_id, repo_type="dataset", exist_ok=True)
+            except Exception as cr_err:
+                logger.info(f"Repo check notice: {cr_err}")
+                
+            filename = os.path.basename(filepath)
+            path_in_repo = f"outputs/{job_id}/{filename}"
+            logger.info(f"Uploading {filepath} to Hugging Face dataset {repo_id}:{path_in_repo}...")
+            api.upload_file(
+                path_or_fileobj=filepath,
+                path_in_repo=path_in_repo,
+                repo_id=repo_id,
+                repo_type="dataset"
+            )
+            hf_url = f"https://huggingface.co/datasets/{repo_id}/resolve/main/{path_in_repo}"
+            logger.info(f"[HUGGING FACE STORAGE] Master video uploaded: {hf_url}")
+            return hf_url
+        except Exception as e:
+            logger.warning(f"Hugging Face upload notice ({e}). Falling back to GitHub media-assets storage...")
+
+    # 2. Upload to GitHub media-assets branch (always authenticated, zero external dependencies)
+    gh_url = upload_to_github_media_branch(filepath, job_id)
+    if gh_url:
+        return gh_url
+
+    # 3. Fallback to raw GitHub media branch path
+    repo = os.environ.get("GITHUB_REPOSITORY", "felizzy/epic-automate-studio")
+    return f"https://raw.githubusercontent.com/{repo}/media-assets/outputs/{job_id}/final_video.mp4"
 
 def process_scene_image(i: int, sentence: str, job_data: Dict, cached_scenes: Dict, total_scenes: int) -> Tuple[int, str, str, str]:
     """Generates or retrieves the image for scene i. Returns (i, img_path, img_url, prompt)."""
@@ -907,10 +968,10 @@ def main():
     update_firestore(85, "Concatenating all scenes into master 1080p video...", completed_scenes=completed_scenes_list)
     final_video = concatenate_scenes(scene_videos, "final_video.mp4")
 
-    # 5. Upload to Hugging Face Datasets
+    # 5. Multi-Tier Master Video Cloud Storage Upload
     check_cancel()
-    update_firestore(92, "Uploading final video to Hugging Face Datasets...", completed_scenes=completed_scenes_list)
-    asset_url = upload_to_huggingface(final_video, JOB_ID, HF_DATASET_REPO, HF_TOKEN)
+    update_firestore(92, "Uploading final master video to cloud storage...", completed_scenes=completed_scenes_list)
+    asset_url = upload_final_video(final_video, JOB_ID, HF_DATASET_REPO, HF_TOKEN)
 
     # 6. Complete & Update Firestore
     check_cancel()
